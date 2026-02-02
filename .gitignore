@@ -1,0 +1,62 @@
+# Build directories and artifacts
+build/
+bin/
+drogon_boilerplate
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+*.user
+compile_commands.json
+
+# Compiled files
+*.o
+*.so
+*.a
+*.exe
+*.out
+*.dll
+*.dylib
+
+# Logs
+logs/
+*.log
+
+# Environment files (sensitive data)
+.env
+.env.local
+.env.ssm
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS specific
+.DS_Store
+Thumbs.db
+
+# Uploads and temporary files
+uploads/
+tmp/
+.tmp/
+
+# Test coverage
+*.test
+coverage.out
+
+# Database and storage
+database/data/
+mongo/
+mydb
+
+# Package management
+vendor/
+go.sum
+
+# Sensitive or local configs
+config/local*.yaml
+config/*.local.yaml

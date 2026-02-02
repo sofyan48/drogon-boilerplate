@@ -1,0 +1,37 @@
+# Build artifacts
+build/
+*.o
+*.a
+*.so
+drogon_boilerplate
+
+# Development files
+.git/
+.gitignore
+.vscode/
+.idea/
+
+# Logs
+logs/
+*.log
+
+# Documentation
+*.md
+docs/
+
+# Uploads
+uploads/
+
+# Cache
+.cache/
+*.swp
+*.swo
+*~
+
+# macOS
+.DS_Store
+
+# Linux
+*~
+
+drogon_boilerplate
