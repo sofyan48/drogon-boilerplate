@@ -49,26 +49,6 @@ Rollback last migration:
 
 See [migrations/README.md](migrations/README.md) for more details.
 
-## Database Connections
-
-This project uses **separate database connections** for security:
-
-- **HTTP Service**: Limited privileges (SELECT, INSERT, UPDATE, DELETE)
-- **Migrations**: Full DDL privileges (CREATE, ALTER, DROP)
-
-Configure in `.env`:
-```bash
-# HTTP Service Connection
-DB_USER=app_user
-DB_PASSWORD=app_password
-
-# Migration Connection (separate user with DDL privileges)
-DB_MIGRATION_USER=migration_user
-DB_MIGRATION_PASSWORD=migration_password
-```
-
-See [DATABASE_CONNECTIONS.md](DATABASE_CONNECTIONS.md) for detailed setup guide.
-
 ## CLI Commands
 
 ```bash
@@ -237,59 +217,6 @@ cd build
 cmake ..
 make && sudo make install
 ```
-
-## Setup Database
-
-Buat database dan tabel:
-
-```sql
-CREATE DATABASE drogon_db;
-
-USE drogon_db;
-
-CREATE TABLE users (
-    id INT AUTO_INCREMENT PRIMARY KEY,
-    name VARCHAR(255) NOT NULL,
-    email VARCHAR(255) NOT NULL UNIQUE,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-);
-
--- Insert sample data
-INSERT INTO users (name, email) VALUES 
-    ('John Doe', 'john@example.com'),
-    ('Jane Smith', 'jane@example.com');
-```
-
-## Configuration
-
-Edit [config.json](config.json) untuk mengatur aplikasi:
-
-```json
-{
-  "app": {
-    "name": "Drogon Boilerplate",
-    "version": "1.0.0",
-    "threads_num": 16,
-    "port": 8080,
-    "host": "0.0.0.0",
-    "reuse_port": true,
-    "log_path": "./logs",
-    "log_level": "INFO"
-  },
-  "database": {
-    "rdbms": "mysql",
-    "host": "127.0.0.1",
-    "port": 3306,
-    "dbname": "drogon_db",
-    "user": "root",
-    "password": "",
-    "charset": "utf8mb4",
-    "connection_number": 5
-  }
-}
-```
-
 ## Build & Run
 
 ### Build
@@ -463,33 +390,6 @@ Semua log di-output dalam format JSON:
 {"timestamp":"2026-01-30 12:00:01","level":"INFO","message":"Server will listen on 0.0.0.0:8080"}
 {"timestamp":"2026-01-30 12:00:02","level":"INFO","message":"Database configured: drogon_db"}
 ```
-
-## Pengembangan
-
-### Menambah Entity Baru
-
-1. Buat file di `src/entity/YourEntity.h`
-2. Extend dari `BaseEntity`
-3. Implementasi `toJson()` dan `fromJson()`
-
-### Menambah Repository Baru
-
-1. Buat file di `src/repository/YourRepository.h`
-2. Implement `IRepository<YourEntity>`
-3. Tambahkan method factory di `Factory.h`
-
-### Menambah Usecase Baru
-
-1. Buat file di `src/usecase/YourUsecase.h`
-2. Inject repository melalui constructor
-3. Tambahkan business logic
-
-### Menambah Controller Baru
-
-1. Buat file di `src/presentation/YourController.h`
-2. Inject usecase melalui constructor
-3. Implementasi HTTP handlers
-4. Register routes di `AppRouter.h`
 
 ## License
 
