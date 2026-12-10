@@ -9,7 +9,7 @@ cmake_install.cmake
 Makefile
 *.user
 compile_commands.json
-
+graphify-out
 # Compiled files
 *.o
 *.so

@@ -1,431 +1,422 @@
 # Drogon Boilerplate
 
-Boilerplate project untuk Drogon Framework dengan clean architecture dan database migrations.
+Boilerplate C++17 berbasis [Drogon Framework](https://github.com/drogonframework/drogon) dengan layered/clean architecture, CLI modular, database migration (format goose), dan response standar multi-bahasa.
 
-## Features
+## Daftar Isi
 
-- ✅ Clean Architecture pattern
-- ✅ Modular command-line interface
-- ✅ Database migrations (goose-like)
-- ✅ **Separate database connections** for migrations and HTTP service
-- ✅ MySQL connection pooling
-- ✅ Structured logging
-- ✅ Environment configuration
-- ✅ Response standardization
+- [Fitur](#fitur)
+- [Arsitektur](#arsitektur)
+- [Struktur Direktori](#struktur-direktori)
+- [Requirements](#requirements)
+- [Quick Start](#quick-start)
+- [Konfigurasi (.env)](#konfigurasi-env)
+- [CLI Commands](#cli-commands)
+- [Database Migrations](#database-migrations)
+- [API Endpoints](#api-endpoints)
+- [Response Format](#response-format)
+- [Docker](#docker)
+- [License](#license)
+
+## Fitur
+
+- Layered / Clean Architecture (router → usecase → factory → repository → entity)
+- CLI modular (`http serve`, `db:migrate ...`)
+- Migration SQL bergaya goose (`-- +goose Up/Down`)
+- Koneksi database **terpisah** untuk migration dan HTTP service
+- MySQL connection pool dengan dukungan **read/write split** (opsional)
+- Response standar dengan pesan multi-bahasa (`config/msg.yaml`, `id`/`en`)
+- Request logging JSON (pre-routing & post-handling advice)
+- Konfigurasi via `.env`
+- Dockerfile multi-stage (Alpine) dengan healthcheck
+
+## Arsitektur
+
+### Gambaran Umum
+
+```mermaid
+flowchart LR
+    Client([Client])
+
+    subgraph Binary["drogon_boilerplate (single binary)"]
+        direction TB
+        Main["main.cc<br/>CLI dispatcher"]
+        Serve["cmd/http/Serve<br/>HTTP server"]
+        Migrate["cmd/database/Migrate<br/>Migration CLI"]
+    end
+
+    DB[(MySQL)]
+    Files[["migrations/*.sql"]]
+    Env[[".env"]]
+    Msg[["config/msg.yaml"]]
+
+    Main -->|"http serve"| Serve
+    Main -->|"db:migrate"| Migrate
+    Client -->|HTTP| Serve
+    Serve --> DB
+    Migrate --> DB
+    Migrate --> Files
+    Serve -.reads.-> Env
+    Serve -.reads.-> Msg
+    Migrate -.reads.-> Env
+```
+
+### Layer Aplikasi
+
+```mermaid
+flowchart TB
+    Client([HTTP Client])
+
+    subgraph MW["Middleware (Drogon advice)"]
+        Pre["PreRoutingAdvice<br/>catat start time"]
+        Post["PostHandlingAdvice<br/>RequestLogger (JSON log)"]
+    end
+
+    subgraph Router["Router layer - app/router"]
+        AppRouter["AppRouter<br/>wiring dependency"]
+        Http["Http<br/>registerRoutes()"]
+    end
+
+    subgraph Usecase["Usecase layer - app/usecase"]
+        HealthUC["HealthUsecase"]
+        UserUC["UserUsecase<br/>validasi + business rules"]
+    end
+
+    subgraph Factory["Factory layer - app/factory"]
+        UserFactory["UserFactory<br/>business logic user"]
+    end
+
+    subgraph Repo["Repository layer - app/repository"]
+        IRepo["IRepository (interface)"]
+        UserRepo["UserRepository<br/>MySQL / Drogon ORM"]
+    end
+
+    Entity["Entity - app/entity<br/>User"]
+    Resp["appctx::Response<br/>name, message, data, meta"]
+    Msg[["MessageLoader<br/>config/msg.yaml"]]
+
+    subgraph Pkg["pkg / bootstrap"]
+        Boot["bootstrap::Database"]
+        Pool["MysqlPool<br/>read / write client"]
+        Logger["Logger (JSON)"]
+        EnvL["EnvLoader"]
+    end
+
+    DB[(MySQL)]
+
+    Client --> Pre --> Http
+    AppRouter --> Http
+    Http --> HealthUC
+    Http --> UserUC
+    UserUC --> UserFactory
+    UserFactory --> IRepo
+    UserRepo -. implements .-> IRepo
+    UserRepo --> Entity
+    UserFactory --> Entity
+    UserRepo --> Boot --> Pool --> DB
+    HealthUC --> Resp
+    UserUC --> Resp
+    Resp --> Msg
+    Resp --> Post --> Client
+    Logger -.-> UserUC
+    EnvL -.-> Boot
+```
+
+### Alur Startup (`http serve`)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant M as main.cc
+    participant S as cmd::http::Serve
+    participant E as EnvLoader
+    participant D as bootstrap::Database
+    participant P as MysqlPool
+    participant L as MessageLoader
+    participant R as AppRouter
+    participant H as router::Http
+    participant App as drogon::app()
+
+    M->>S: execute()
+    S->>E: load(".env")
+    S->>App: setThreadNum, addListener(host, port)
+    S->>D: initialize(env)
+    D->>P: initialize(env) + testConnection()
+    P-->>D: OK
+    S->>L: load("config/msg.yaml")
+    S->>R: new AppRouter(logger, database, msgLoader)
+    S->>R: initialize()
+    R->>H: registerRoutes()
+    H->>App: registerHandler(/in/health, /api/users ...)
+    S->>App: run()
+```
+
+### Alur Request (contoh `GET /api/users/{id}`)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant Pre as PreRoutingAdvice
+    participant H as router::Http
+    participant UC as UserUsecase
+    participant F as UserFactory
+    participant R as UserRepository
+    participant DB as MySQL
+    participant Post as PostHandlingAdvice
+
+    C->>Pre: GET /api/users/1
+    Pre->>H: simpan request_start_time
+    H->>UC: getUser(1)
+    UC->>UC: validasi id > 0
+    UC->>F: findUserById(1)
+    F->>R: findById(1)
+    R->>DB: SELECT (read client)
+    DB-->>R: row
+    R-->>F: User entity
+    F-->>UC: optional<User>
+    UC-->>H: appctx::Response (autoLoad dari msg.yaml)
+    H-->>C: JSON + HTTP status
+    C-->>Post: (response selesai)
+    Post->>Post: log request (latency, status, path, ...)
+```
+
+### Database Pool (Read/Write Split)
+
+```mermaid
+flowchart LR
+    Repo["Repository"] -->|SELECT| RC["getReadClient()"]
+    Repo -->|INSERT / UPDATE / DELETE| WC["getWriteClient()"]
+
+    RC --> Check{"DB_READ_HOST<br/>diset?"}
+    Check -- ya --> ReadPool[("Read Pool<br/>DB_READ_POOL_SIZE")]
+    Check -- tidak --> SharedPool[("Shared Pool<br/>DB_POOL_SIZE")]
+    WC --> WritePool[("Write Pool<br/>DB_POOL_SIZE")]
+    WritePool -.sama jika tidak split.-> SharedPool
+```
+
+### Alur Migration
+
+```mermaid
+flowchart LR
+    CLI["db:migrate &lt;action&gt;"] --> Env["EnvLoader<br/>DB_MIGRATION_* (fallback DB_*)"]
+    Env --> MM["MigrationManager"]
+    MM -->|baca| Files[["migrations/*.sql"]]
+    MM -->|catat versi| Ver[("goose_db_version")]
+    MM -->|eksekusi Up / Down| DB[(MySQL)]
+```
+
+## Struktur Direktori
+
+```
+.
+├── CMakeLists.txt
+├── Makefile
+├── .env.example
+├── config/
+│   └── msg.yaml                 # Katalog pesan response (id/en)
+├── migrations/                  # File migration SQL
+├── deployment/
+│   ├── dockerfiles/Dockerfile   # Multi-stage build (Alpine)
+│   └── helm/
+└── src/
+    ├── main.cc                  # Entry point + CLI dispatcher
+    ├── cmd/
+    │   ├── CLI.h                # Help & error output
+    │   ├── http/Serve.h         # Command: http serve
+    │   └── database/Migrate.h   # Command: db:migrate
+    ├── bootstrap/
+    │   └── Database.h           # Inisialisasi database
+    ├── config/
+    │   └── MessageLoader.h      # Loader msg.yaml
+    ├── app/
+    │   ├── router/              # AppRouter (wiring), Http (routes)
+    │   ├── middleware/          # RequestLogger
+    │   ├── presentations/       # Request / Response DTO
+    │   ├── appctx/Response.h    # Standard response
+    │   ├── usecase/             # user/, health/
+    │   ├── factory/UserFactory/ # Business logic + DI
+    │   ├── repository/user/     # Data access (MySQL)
+    │   └── entity/User.h        # Domain model
+    └── pkg/
+        ├── database/            # MysqlPool, MigrationManager, DatabaseHelper
+        ├── logger/Logger.h      # JSON logger
+        └── utils/EnvLoader.h    # Parser .env
+```
+
+## Requirements
+
+- C++17 atau lebih baru
+- CMake 3.5+
+- Drogon Framework (dengan MySQL support)
+- MySQL / MariaDB
+- jsoncpp, yaml-cpp, OpenSSL, zlib, uuid
+
+### Install Drogon (macOS)
+
+```bash
+brew install cmake jsoncpp yaml-cpp openssl mariadb-connector-c
+
+git clone https://github.com/drogonframework/drogon
+cd drogon
+git submodule update --init
+mkdir build && cd build
+cmake -DCMAKE_BUILD_TYPE=Release -DBUILD_MYSQL=ON ..
+make -j$(sysctl -n hw.ncpu)
+sudo make install
+```
+
+> Drogon dari Homebrew belum tentu menyertakan MySQL, sebaiknya compile dari source.
+
+### Install Drogon (Ubuntu/Debian)
+
+```bash
+sudo apt-get install git gcc g++ cmake libjsoncpp-dev libyaml-cpp-dev \
+  uuid-dev openssl libssl-dev zlib1g-dev libmariadb-dev
+git clone https://github.com/drogonframework/drogon
+cd drogon
+git submodule update --init
+mkdir build && cd build
+cmake -DBUILD_MYSQL=ON ..
+make -j$(nproc) && sudo make install
+```
 
 ## Quick Start
 
-### Build Project
 ```bash
-make
-```
+# 1. Siapkan konfigurasi
+cp .env.example .env        # lalu sesuaikan DB_*
 
-### Run Server
-```bash
+# 2. Build
+make
+
+# 3. Jalankan migration
+./drogon_boilerplate db:migrate up
+
+# 4. Jalankan server
 ./drogon_boilerplate http serve
 ```
 
-### Database Migrations
+Target Makefile:
 
-Create new migration:
+| Perintah       | Fungsi                              |
+|----------------|-------------------------------------|
+| `make setup`   | Konfigurasi CMake di `build/`       |
+| `make build`   | Build project (default)             |
+| `make run`     | Build lalu jalankan `http serve`    |
+| `make clean`   | Hapus `build/`                      |
+| `make rebuild` | Clean + build                       |
+
+## Konfigurasi (.env)
+
+| Variabel | Default | Keterangan |
+|---|---|---|
+| `APP_NAME` | `Drogon Boilerplate` | Nama aplikasi |
+| `APP_VERSION` | `1.0.0` | Versi aplikasi |
+| `APP_HOST` | `0.0.0.0` | Alamat listen |
+| `APP_PORT` | `8080` (contoh `.env`: `8081`) | Port HTTP |
+| `APP_THREADS` | `16` | Jumlah thread Drogon |
+| `APP_DEFAULT_LANG` | `en` | Bahasa default pesan (`id`/`en`) |
+| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_CHARSET` | `-`, `3306`, `drogon_db`, `root`, ``, `utf8mb4` | Koneksi database (write) |
+| `DB_POOL_SIZE` | `10` | Ukuran pool write/shared |
+| `DB_READ_HOST` | - | Jika diisi, mengaktifkan read/write split |
+| `DB_READ_PORT`, `DB_READ_NAME`, `DB_READ_USER`, `DB_READ_PASSWORD`, `DB_READ_CHARSET` | fallback ke `DB_*` | Koneksi read replica |
+| `DB_READ_POOL_SIZE` | `15` | Ukuran pool read |
+| `DB_MIGRATION_HOST`, `_PORT`, `_NAME`, `_USER`, `_PASSWORD`, `_CHARSET` | fallback ke `DB_*` | Koneksi khusus migration |
+| `MIGRATIONS_PATH` | `./migrations` | Direktori file migration |
+
+## CLI Commands
+
 ```bash
-./drogon_boilerplate db:migrate create <migration_name>
+./drogon_boilerplate http serve                 # Jalankan HTTP server
+./drogon_boilerplate db:migrate create <name>   # Buat file migration baru
+./drogon_boilerplate db:migrate up              # Apply semua migration pending
+./drogon_boilerplate db:migrate down            # Rollback migration terakhir
+./drogon_boilerplate db:migrate status          # Lihat status migration
+./drogon_boilerplate db:migrate reset           # Rollback semua migration
+./drogon_boilerplate help                       # Bantuan
 ```
 
-Apply migrations:
-```bash
-./drogon_boilerplate db:migrate up
-```
+## Database Migrations
 
-Check migration status:
-```bash
-./drogon_boilerplate db:migrate status
-```
+### Format File
 
-Rollback last migration:
-```bash
-./drogon_boilerplate db:migrate down
-```
-
-Reset all migrations:
-```bash
-./drogon_boilerplate db:migrate reset
-```
-
-## Database Migrations Detail
-
-### Migration Files
-
-Migration files are located in the `migrations/` directory and follow this naming convention:
-
-```
-YYYYMMDDHHMMSS_description.sql
-```
-
-Example: `20240101000001_create_users_table.sql`
-
-### File Format
-
-Each migration file contains two sections:
+File berada di `migrations/` dengan nama `YYYYMMDDHHMMSS_description.sql`:
 
 ```sql
 -- +goose Up
--- SQL statements for migration up (apply changes)
 CREATE TABLE users (
     id INT AUTO_INCREMENT PRIMARY KEY,
     name VARCHAR(255) NOT NULL,
     email VARCHAR(255) NOT NULL UNIQUE
 );
 
--- +goose Down  
--- SQL statements for migration down (rollback changes)
+-- +goose Down
 DROP TABLE users;
 ```
 
-### Creating New Migrations
-
-#### Using the create command (Recommended)
-
-Use the built-in create command to automatically generate migration files:
+### Workflow
 
 ```bash
-./drogon_boilerplate db:migrate create add_users_table
+./drogon_boilerplate db:migrate create add_email_index   # generate file
+# edit file migrations/<timestamp>_add_email_index.sql
+./drogon_boilerplate db:migrate up
+./drogon_boilerplate db:migrate status
 ```
 
-This will create a timestamped file with the proper template structure.
-
-#### Manual creation
-
-Alternatively, create a new file in `migrations/` directory with the timestamp and description:
-
-```bash
-touch migrations/$(date +%Y%m%d%H%M%S)_add_users_table.sql
-```
-
-Then edit the file and add your up/down SQL:
-
-```sql
--- +goose Up
-CREATE TABLE new_table (
-    id INT AUTO_INCREMENT PRIMARY KEY,
-    name VARCHAR(255) NOT NULL
-);
-
--- +goose Down
-DROP TABLE new_table;
-```
-
-### Migration Tracking
-
-Migrations are tracked in the `goose_db_version` table:
-
-- `version_id`: The migration version (timestamp)
-- `is_applied`: Boolean flag indicating if migration is applied
-- `tstamp`: When the migration was applied
+Versi migration dicatat di tabel `goose_db_version` (`version_id`, `is_applied`, `tstamp`).
 
 ### Best Practices
 
-1. **Never modify existing migration files** - Create new migrations to make changes
-2. **Always test down migrations** - Ensure rollback works correctly
-3. **Keep migrations atomic** - Each migration should be a complete unit of change
-4. **Use transactions** - Wrap DDL statements in transactions when possible
-5. **Version control** - Commit migration files to git
-
-### Example Workflow
-
-1. Create new migration file:
-```bash
-./drogon_boilerplate db:migrate create add_email_index
-```
-
-2. Edit the generated file (e.g., `migrations/20260130151107_add_email_index.sql`):
-```sql
--- +goose Up
-ALTER TABLE users ADD INDEX idx_email (email);
-
--- +goose Down
-ALTER TABLE users DROP INDEX idx_email;
-```
-
-3. Apply migration:
-```bash
-./drogon_boilerplate db:migrate up
-```
-
-4. Check status:
-```bash
-./drogon_boilerplate db:migrate status
-```
-
-### Configuration
-
-Set the migrations directory in `.env` (default: `./migrations`):
-
-```bash
-MIGRATIONS_PATH=./migrations
-```
+1. Jangan ubah file migration yang sudah di-apply, buat migration baru.
+2. Selalu uji `Down` migration.
+3. Buat migration atomic (satu unit perubahan).
+4. Commit file migration ke git.
 
 ### Troubleshooting
 
-**Migration failed halfway**
-
-If a migration fails, you may need to manually fix the database state before continuing:
-
-1. Check what was applied using `status`
-2. Manually fix the database if needed
-3. Update the `goose_db_version` table manually if necessary
-4. Retry the migration
-
-**Cannot rollback**
-
-Ensure your down migrations are properly written and test them in development first.
-
-**Version conflicts**
-
-If multiple developers create migrations at the same time, coordinate to ensure timestamps don't conflict.
-
-## CLI Commands
-
-```bash
-# Server
-./drogon_boilerplate http serve
-
-# Migrations
-./drogon_boilerplate db:migrate create <name>
-./drogon_boilerplate db:migrate up
-./drogon_boilerplate db:migrate down
-./drogon_boilerplate db:migrate status
-./drogon_boilerplate db:migrate reset
-
-# Help
-./drogon_boilerplate help
-```
-
-## Arsitektur
-
-Project ini mengimplementasikan arsitektur berlapis dengan prinsip Clean Architecture:
-
-```
-┌─────────────────────────────────────────┐
-│          Presentation Layer             │
-│         (HTTP Controllers)              │
-└──────────────┬──────────────────────────┘
-               │
-┌──────────────▼──────────────────────────┐
-│           Usecase Layer                 │
-│        (Business Logic)                 │
-└──────────────┬──────────────────────────┘
-               │
-┌──────────────▼──────────────────────────┐
-│         Repository Layer                │
-│      (Data Access - MySQL)              │
-└──────────────┬──────────────────────────┘
-               │
-┌──────────────▼──────────────────────────┐
-│           Entity Layer                  │
-│        (Domain Models)                  │
-└─────────────────────────────────────────┘
-```
-
-### Struktur Direktori
-
-```
-src/
-├── entity/              # Domain models/entities
-│   └── User.h
-├── repository/          # Data access layer
-│   ├── IRepository.h
-│   └── UserRepository.h
-├── factory/             # Factory pattern untuk DI
-│   ├── Factory.h
-│   └── Factory.cc
-├── usecase/             # Business logic layer
-│   └── UserUsecase.h
-├── presentation/        # HTTP controllers
-│   └── UserController.h
-├── router/              # Routing dan wiring
-│   └── AppRouter.h
-├── package/             # Utility packages
-│   └── Logger.h
-└── main.cc              # Bootstrap dan transport layer
-```
-
-## Fitur
-
-### 1. Entity Layer
-- Base entity class dengan JSON serialization
-- Contoh: User entity dengan getters/setters
-
-### 2. Repository Layer
-- Interface pattern untuk abstraksi data access
-- MySQL implementation dengan Drogon ORM
-- Support CRUD operations
-
-### 3. Factory Pattern
-- Dependency injection menggunakan factory
-- Repository factory
-- Usecase factory
-
-### 4. Usecase Layer
-- Business logic layer
-- Validasi dan business rules
-- Isolated dari framework
-
-### 5. Presentation Layer
-- HTTP controllers/handlers
-- RESTful API endpoints
-- JSON request/response
-
-### 6. Router
-- Centralized routing configuration
-- Dependency wiring
-- Auto-registration
-
-### 7. Package
-- **JSON Logger**: Logging dalam format JSON dengan level (DEBUG, INFO, WARNING, ERROR)
-
-### 8. Bootstrap & Transport
-- HTTP server configuration
-- Database connection setup
-- Application lifecycle management
-
-## Requirements
-
-- C++17 or higher
-- CMake 3.5+
-- Drogon Framework
-- MySQL
-- jsoncpp
-
-### Install Drogon (macOS)
-
-**Option 1: Quick Install (Recommended)**
-```bash
-# Run automated install script with MySQL support
-chmod +x install_drogon_mysql.sh
-./install_drogon_mysql.sh
-```
-
-Script ini akan:
-- Install semua dependencies yang diperlukan (cmake, jsoncpp, openssl, mysql-client, mariadb-connector-c)
-- Clone Drogon framework dari GitHub
-- Build Drogon dengan MySQL support
-- Install ke sistem
-
-**Option 2: Manual Homebrew Install**
-```bash
-# Install dependencies
-brew install cmake jsoncpp openssl
-
-# Install Drogon (basic, without MySQL by default)
-brew tap drogonframework/drogon
-brew install drogon
-```
-
-> ⚠️ **Note**: Homebrew Drogon might not include MySQL support by default. Use Option 1 for guaranteed MySQL support.
-
-**Option 3: Manual Compile from Source**
-```bash
-# Install dependencies
-brew install cmake jsoncpp openssl mariadb-connector-c
-
-# Clone dan build Drogon
-git clone https://github.com/drogonframework/drogon
-cd drogon
-git submodule update --init
-mkdir build
-cd build
-cmake -DCMAKE_BUILD_TYPE=Release ..
-make -j$(sysctl -n hw.ncpu)
-sudo make install
-```
-
-### Install Drogon (Ubuntu/Debian)
-
-```bash
-sudo apt-get install git gcc g++ cmake libjsoncpp-dev uuid-dev openssl libssl-dev zlib1g-dev
-git clone https://github.com/drogonframework/drogon
-cd drogon
-git submodule update --init
-mkdir build
-cd build
-cmake ..
-make && sudo make install
-```
-## Build & Run
-
-### Build
-
-```bash
-mkdir build
-cd build
-cmake ..
-make
-```
-
-### Run
-
-```bash
-./bin/drogon_boilerplate
-```
-
-Atau dengan custom config:
-
-```bash
-./bin/drogon_boilerplate /path/to/config.json
-```
+- **Migration gagal di tengah jalan**: cek `status`, perbaiki state database manual, sesuaikan `goose_db_version` bila perlu, lalu ulangi.
+- **Tidak bisa rollback**: pastikan bagian `-- +goose Down` benar.
+- **Konflik versi**: koordinasikan timestamp jika beberapa developer membuat migration bersamaan.
 
 ## API Endpoints
 
-### Health Check
+| Method | Path | Deskripsi |
+|---|---|---|
+| GET | `/in/health` | Health check |
+| GET | `/api/users` | Daftar user |
+| GET | `/api/users/{id}` | Detail user |
+| POST | `/api/users` | Buat user |
+| PUT | `/api/users/{id}` | Update user |
+| DELETE | `/api/users/{id}` | Hapus user |
+
+> Route `/api/users*` hanya terdaftar jika database tersedia (`hasDatabaseSupport()`).
+
+### Contoh cURL
 
 ```bash
-GET /health
+curl http://localhost:8081/in/health
+curl http://localhost:8081/api/users
+curl http://localhost:8081/api/users/1
+
+curl -X POST http://localhost:8081/api/users \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Test User","email":"test@example.com"}'
+
+curl -X PUT http://localhost:8081/api/users/1 \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Updated User","email":"updated@example.com"}'
+
+curl -X DELETE http://localhost:8081/api/users/1
 ```
 
-Response:
+## Response Format
+
+Semua response dibentuk oleh `appctx::Response`. Field `message` dan HTTP status diambil otomatis dari `config/msg.yaml` berdasarkan `name` (sesuai `APP_DEFAULT_LANG`). Field `data` dan `meta` hanya muncul jika terisi.
+
 ```json
 {
-  "status": "healthy",
-  "timestamp": "2026-01-30 12:00:00"
-}
-```
-
-### User Endpoints
-
-#### Get All Users
-
-```bash
-GET /api/users
-```
-
-Response:
-```json
-{
-  "success": true,
-  "data": [
-    {
-      "id": 1,
-      "name": "John Doe",
-      "email": "john@example.com",
-      "created_at": "2026-01-30 10:00:00",
-      "updated_at": "2026-01-30 10:00:00"
-    }
-  ],
-  "count": 1
-}
-```
-
-#### Get User by ID
-
-```bash
-GET /api/users/1
-```
-
-Response:
-```json
-{
-  "success": true,
+  "name": "SUCCESS",
+  "message": "Success",
   "data": {
     "id": 1,
     "name": "John Doe",
@@ -436,95 +427,35 @@ Response:
 }
 ```
 
-#### Create User
-
-```bash
-POST /api/users
-Content-Type: application/json
-
-{
-  "name": "New User",
-  "email": "newuser@example.com"
-}
-```
-
-Response:
-```json
-{
-  "success": true,
-  "message": "User created successfully"
-}
-```
-
-#### Update User
-
-```bash
-PUT /api/users/1
-Content-Type: application/json
-
-{
-  "name": "Updated Name",
-  "email": "updated@example.com"
-}
-```
-
-Response:
-```json
-{
-  "success": true,
-  "message": "User updated successfully"
-}
-```
-
-#### Delete User
-
-```bash
-DELETE /api/users/1
-```
-
-Response:
-```json
-{
-  "success": true,
-  "message": "User deleted successfully"
-}
-```
-
-## Testing dengan cURL
-
-```bash
-# Health check
-curl http://localhost:8080/health
-
-# Get all users
-curl http://localhost:8080/api/users
-
-# Get user by ID
-curl http://localhost:8080/api/users/1
-
-# Create user
-curl -X POST http://localhost:8080/api/users \
-  -H "Content-Type: application/json" \
-  -d '{"name":"Test User","email":"test@example.com"}'
-
-# Update user
-curl -X PUT http://localhost:8080/api/users/1 \
-  -H "Content-Type: application/json" \
-  -d '{"name":"Updated User","email":"updated@example.com"}'
-
-# Delete user
-curl -X DELETE http://localhost:8080/api/users/1
-```
-
-## JSON Logging
-
-Semua log di-output dalam format JSON:
+Contoh error:
 
 ```json
-{"timestamp":"2026-01-30 12:00:00","level":"INFO","message":"Starting server","extra":{"app_name":"Drogon Boilerplate","version":"1.0.0"}}
-{"timestamp":"2026-01-30 12:00:01","level":"INFO","message":"Server will listen on 0.0.0.0:8080"}
-{"timestamp":"2026-01-30 12:00:02","level":"INFO","message":"Database configured: drogon_db"}
+{
+  "name": "DATA_NOT_FOUND",
+  "message": "Data not found in our system."
+}
 ```
+
+Beberapa `name` yang tersedia: `SUCCESS` (200), `CREATED` (201), `VALIDATION_FAILURE` (400), `AUTHENTICATION_FAILURE` (401), `FORBIDDEN` (403), `ROUTE_FAILURE` (404), `DUPLICATE_ENTRY` (409), `DATA_NOT_FOUND` / `UNPROCESSABLE_ENTITY` (422), `INTERNAL_FAILURE` (500). Daftar lengkap ada di `config/msg.yaml`.
+
+### Request Log
+
+Setiap request dicatat dalam format JSON:
+
+```json
+{"agent":"curl/8.4.0","latency":0.0012,"level":"info","message":"request","method":"GET","path":"/in/health","remote_addr":"127.0.0.1","status":200,"tag":"http-request","time":"2026-01-30T12:00:00+0700"}
+```
+
+## Docker
+
+```bash
+docker build -f deployment/dockerfiles/Dockerfile -t drogon-boilerplate .
+docker run -p 8081:8081 drogon-boilerplate
+```
+
+- Multi-stage build (builder + runtime Alpine), berjalan sebagai non-root user.
+- Port `8081`, healthcheck ke `/in/health`.
+- Perintah default: `./drogon_boilerplate http serve`.
 
 ## License
 
